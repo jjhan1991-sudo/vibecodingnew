@@ -24,12 +24,15 @@ export async function createPost(_prev: PostFormState, formData: FormData): Prom
   const fields = readFields(formData);
   if ("error" in fields) return fields;
 
-  const result = db
-    .prepare("INSERT INTO posts (title, content, author_id) VALUES (?, ?, ?)")
-    .run(fields.title, fields.content, user.id);
+  const sql = await db();
+  const rows = await sql`
+    INSERT INTO posts (title, content, author_id)
+    VALUES (${fields.title}, ${fields.content}, ${user.id})
+    RETURNING id`;
+  const { id } = rows[0] as { id: number };
 
   revalidatePath("/");
-  redirect(`/posts/${result.lastInsertRowid}`);
+  redirect(`/posts/${id}`);
 }
 
 export async function updatePost(
@@ -45,9 +48,10 @@ export async function updatePost(
   const fields = readFields(formData);
   if ("error" in fields) return fields;
 
-  db.prepare(
-    "UPDATE posts SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?",
-  ).run(fields.title, fields.content, id);
+  const sql = await db();
+  await sql`
+    UPDATE posts SET title = ${fields.title}, content = ${fields.content}, updated_at = now()
+     WHERE id = ${id}`;
 
   revalidatePath("/");
   revalidatePath(`/posts/${id}`);
@@ -59,7 +63,8 @@ export async function deletePost(id: number) {
   const post = await getPost(id);
   if (!post || post.author_id !== user.id) redirect(`/posts/${id}`);
 
-  db.prepare("DELETE FROM posts WHERE id = ?").run(id);
+  const sql = await db();
+  await sql`DELETE FROM posts WHERE id = ${id}`;
   revalidatePath("/");
   redirect("/");
 }

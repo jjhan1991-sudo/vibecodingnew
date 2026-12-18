@@ -29,14 +29,17 @@ export async function signup(_prev: AuthState, formData: FormData): Promise<Auth
     return { error: "비밀번호 확인이 일치하지 않습니다.", username };
   }
 
-  const exists = db.prepare("SELECT 1 FROM users WHERE username = ?").get(username);
-  if (exists) return { error: "이미 사용 중인 아이디입니다.", username };
+  const sql = await db();
+  // UNIQUE 제약과 함께 ON CONFLICT로 중복 아이디를 원자적으로 처리
+  const rows = await sql`
+    INSERT INTO users (username, password_hash)
+    VALUES (${username}, ${hashPassword(password)})
+    ON CONFLICT (username) DO NOTHING
+    RETURNING id`;
+  const created = rows[0] as { id: number } | undefined;
+  if (!created) return { error: "이미 사용 중인 아이디입니다.", username };
 
-  const result = db
-    .prepare("INSERT INTO users (username, password_hash) VALUES (?, ?)")
-    .run(username, hashPassword(password));
-
-  await createSession(Number(result.lastInsertRowid));
+  await createSession(created.id);
   redirect("/");
 }
 
@@ -48,9 +51,9 @@ export async function login(_prev: AuthState, formData: FormData): Promise<AuthS
     return { error: "아이디와 비밀번호를 입력해 주세요.", username };
   }
 
-  const user = db
-    .prepare("SELECT id, password_hash FROM users WHERE username = ?")
-    .get(username) as { id: number; password_hash: string } | undefined;
+  const sql = await db();
+  const rows = await sql`SELECT id, password_hash FROM users WHERE username = ${username}`;
+  const user = rows[0] as { id: number; password_hash: string } | undefined;
 
   if (!user || !verifyPassword(password, user.password_hash)) {
     return { error: "아이디 또는 비밀번호가 올바르지 않습니다.", username };

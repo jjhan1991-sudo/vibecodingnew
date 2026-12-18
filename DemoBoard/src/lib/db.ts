@@ -1,49 +1,54 @@
 import "server-only";
-import { DatabaseSync } from "node:sqlite";
-import fs from "node:fs";
-import path from "node:path";
-
-const DATA_DIR = path.join(process.cwd(), "data");
-const DB_PATH = path.join(DATA_DIR, "demoboard.db");
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 
 declare global {
-  var __demoboardDb: DatabaseSync | undefined;
+  var __demoboardSchema: Promise<void> | undefined;
 }
 
-function open(): DatabaseSync {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  // 여러 프로세스(빌드 워커 등)가 동시에 열 때 잠금 해제를 기다리도록 timeout 지정
-  const db = new DatabaseSync(DB_PATH, { timeout: 5000 });
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
+let client: NeonQueryFunction<false, false> | undefined;
 
+function getClient() {
+  if (!client) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL 환경변수가 설정되지 않았습니다 (.env 확인).");
+    client = neon(url);
+  }
+  return client;
+}
+
+async function ensureSchema(sql: NeonQueryFunction<false, false>) {
+  await sql`
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       username TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`;
+  await sql`
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    );
-
+      expires_at TIMESTAMPTZ NOT NULL
+    )`;
+  await sql`
     CREATE TABLE IF NOT EXISTS posts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       title TEXT NOT NULL,
       content TEXT NOT NULL,
       author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       views INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-  return db;
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`;
 }
 
-// 개발 모드의 HMR에서 연결이 중복 생성되지 않도록 전역에 보관
-export const db: DatabaseSync = globalThis.__demoboardDb ?? open();
-if (process.env.NODE_ENV !== "production") globalThis.__demoboardDb = db;
+/** Neon SQL 클라이언트. 프로세스당 한 번 테이블을 생성(없을 때만)한 뒤 반환 */
+export async function db() {
+  const sql = getClient();
+  globalThis.__demoboardSchema ??= ensureSchema(sql).catch((err) => {
+    globalThis.__demoboardSchema = undefined; // 실패 시 다음 요청에서 재시도
+    throw err;
+  });
+  await globalThis.__demoboardSchema;
+  return sql;
+}

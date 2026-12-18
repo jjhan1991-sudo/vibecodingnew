@@ -33,13 +33,18 @@ src/
     actions/posts.ts         # 글 작성·수정·삭제 Server Actions
   components/                # 헤더, 폼 등 + shadcn/ui (components/ui)
   lib/
-    db.ts                    # SQLite 연결 및 테이블 생성
+    db.ts                    # Neon 연결 및 테이블 자동 생성
     auth.ts                  # 비밀번호 해시, 세션
     posts.ts                 # 게시글 조회
 ```
 
-## 데이터
+## 데이터베이스 (Neon PostgreSQL)
 
-Node.js 내장 `node:sqlite`를 사용하므로 별도 DB 설치가 필요 없습니다 (Node 22.13+ / 24 권장).
-DB 파일은 첫 실행 시 `data/demoboard.db`에 자동 생성되며 git에는 포함되지 않습니다.
-초기화하려면 서버를 끄고 `data/` 폴더를 삭제하세요.
+`.env` 파일에 Neon 접속 문자열을 넣어야 합니다 (`.env`는 git에 올라가지 않습니다).
+
+```
+DATABASE_URL="postgresql://<user>:<password>@<host>/<db>?sslmode=require"
+```
+
+드라이버는 `@neondatabase/serverless`를 사용하며, 서버가 처음 DB에 접근할 때
+`users`, `sessions`, `posts` 테이블이 없으면 자동으로 생성합니다.

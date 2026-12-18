@@ -27,48 +27,43 @@ export function verifyPassword(password: string, stored: string): boolean {
 
 export async function createSession(userId: number) {
   const token = randomBytes(32).toString("hex");
-  const expiresAt = Date.now() + SESSION_TTL_MS;
-  db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(
-    token,
-    userId,
-    expiresAt,
-  );
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const sql = await db();
+  await sql`INSERT INTO sessions (token, user_id, expires_at) VALUES (${token}, ${userId}, ${expiresAt})`;
   const store = await cookies();
   store.set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    expires: new Date(expiresAt),
+    expires: expiresAt,
   });
 }
 
 export async function destroySession() {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
-  if (token) db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+  if (token) {
+    const sql = await db();
+    await sql`DELETE FROM sessions WHERE token = ${token}`;
+  }
   store.delete(SESSION_COOKIE);
 }
 
 /** 현재 로그인한 사용자 (요청당 1회만 조회) */
 export const getCurrentUser = cache(async (): Promise<User | null> => {
-  await connection(); // 세션 만료 검사(Date.now)는 요청 시점에만 수행
+  await connection(); // 세션은 항상 요청 시점에 조회
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
-  const row = db
-    .prepare(
-      `SELECT u.id, u.username, s.expires_at
-         FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.token = ?`,
-    )
-    .get(token) as { id: number; username: string; expires_at: number } | undefined;
-  if (!row) return null;
-  if (row.expires_at < Date.now()) {
-    db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
-    return null;
-  }
-  return { id: row.id, username: row.username };
+  const sql = await db();
+  // 만료 여부는 DB 시간 기준으로 판단
+  const rows = await sql`
+    SELECT u.id, u.username
+      FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ${token} AND s.expires_at > now()`;
+  const row = rows[0] as { id: number; username: string } | undefined;
+  return row ? { id: row.id, username: row.username } : null;
 });
 
 /** 로그인 필수 페이지/액션에서 사용 */

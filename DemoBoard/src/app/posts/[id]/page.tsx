@@ -15,12 +15,14 @@ export default async function PostPage({ params }: PageProps<"/posts/[id]">) {
 
   const post = await getPost(id);
   if (!post) notFound();
-  incrementViews(id);
+  await incrementViews(id);
   post.views += 1;
 
   const user = await getCurrentUser();
   const isOwner = user?.id === post.author_id;
-  const edited = post.updated_at !== post.created_at;
+  // 작성 직후 1초 이상 지나서 저장된 경우만 "수정됨" 표시
+  const edited =
+    new Date(post.updated_at).getTime() - new Date(post.created_at).getTime() > 1000;
 
   return (
     <Card>
