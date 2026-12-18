@@ -1,15 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, Plane, Crosshair, Trophy } from "lucide-react";
+import { Pause, Play, RotateCcw, Plane, Crosshair, Trophy, Volume2, VolumeX, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { GameEngine, H, W, type HudState } from "@/game/engine";
+import { GameEngine, H, MAX_POWER, SHOT_COUNTS, W, type HudState } from "@/game/engine";
 
 type Status = "title" | "playing" | "paused" | "gameover";
 
 const HI_KEY = "game01.hiScore";
+const MUTE_KEY = "game01.muted";
 const BLOCKED_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"]);
 
 function Kbd({ children }: { children: React.ReactNode }) {
@@ -25,10 +26,12 @@ export function ShooterGame() {
   const engineRef = useRef<GameEngine | null>(null);
   const statusRef = useRef<Status>("title");
   const [status, setStatusState] = useState<Status>("title");
-  const [hud, setHud] = useState<HudState>({ score: 0, lives: 3, area: 1, bossHp: null });
+  const [hud, setHud] = useState<HudState>({ score: 0, lives: 3, area: 1, power: 0, bossHp: null });
   const [hiScore, setHiScore] = useState(0);
   const [lastScore, setLastScore] = useState(0);
   const [newRecord, setNewRecord] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
 
   const setStatus = useCallback((s: Status) => {
     statusRef.current = s;
@@ -40,6 +43,9 @@ export function ShooterGame() {
     // localStorage는 클라이언트에서만 읽을 수 있으므로 마운트 후 동기화
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (saved > 0) setHiScore(saved);
+    const m = localStorage.getItem(MUTE_KEY) === "1";
+    mutedRef.current = m;
+    setMuted(m);
   }, []);
 
   useEffect(() => {
@@ -59,12 +65,22 @@ export function ShooterGame() {
         setStatus("gameover");
       },
     });
+    engine.sfx.setMuted(mutedRef.current);
     engineRef.current = engine;
     return () => {
       engine.destroy();
       engineRef.current = null;
     };
   }, [setStatus]);
+
+  const toggleMute = useCallback(() => {
+    const m = !mutedRef.current;
+    mutedRef.current = m;
+    setMuted(m);
+    localStorage.setItem(MUTE_KEY, m ? "1" : "0");
+    engineRef.current?.sfx.unlock();
+    engineRef.current?.sfx.setMuted(m);
+  }, []);
 
   const startGame = useCallback(() => {
     engineRef.current?.start();
@@ -92,6 +108,10 @@ export function ShooterGame() {
         togglePause();
         return;
       }
+      if (e.code === "KeyM") {
+        toggleMute();
+        return;
+      }
       if (e.code === "Enter" && (s === "title" || s === "gameover")) {
         startGame();
         return;
@@ -111,12 +131,12 @@ export function ShooterGame() {
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
     };
-  }, [startGame, togglePause]);
+  }, [startGame, togglePause, toggleMute]);
 
   const displayHi = Math.max(hiScore, hud.score);
 
   return (
-    <div className="flex w-full flex-col items-center gap-6 lg:flex-row lg:items-start lg:justify-center">
+    <div className="flex w-full flex-col items-center gap-6 xl:flex-row xl:items-start xl:justify-center">
       <div className="flex flex-col gap-2">
         {/* HUD */}
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2 font-mono text-sm">
@@ -127,6 +147,22 @@ export function ShooterGame() {
           <div className="flex flex-col items-center leading-tight">
             <span className="text-[10px] tracking-widest text-muted-foreground">HI-SCORE</span>
             <span className="tabular-nums text-lg font-semibold text-amber-400">{displayHi.toLocaleString()}</span>
+          </div>
+          <div className="flex flex-col items-center gap-1 leading-tight">
+            <span className="text-[10px] tracking-widest text-muted-foreground">POWER</span>
+            <div className="flex items-center gap-1.5">
+              <div className="flex gap-0.5">
+                {SHOT_COUNTS.map((_, i) => (
+                  <span
+                    key={i}
+                    className={`h-3 w-5 rounded-sm ${i <= hud.power ? (hud.power === MAX_POWER ? "bg-amber-400" : "bg-sky-400") : "bg-muted"}`}
+                  />
+                ))}
+              </div>
+              <span className="flex items-center gap-0.5 tabular-nums text-sm font-semibold">
+                <Zap className="size-3.5 text-amber-400" />×{SHOT_COUNTS[hud.power]}
+              </span>
+            </div>
           </div>
           <div className="flex flex-col items-end gap-1">
             <Badge variant="secondary" className="font-mono">AREA {hud.area}</Badge>
@@ -141,7 +177,7 @@ export function ShooterGame() {
         {/* 캔버스 */}
         <div
           className="relative overflow-hidden rounded-lg border border-border bg-black shadow-2xl"
-          style={{ width: `min(${W}px, 92vw, calc((100dvh - 9rem) * ${W / H}))`, aspectRatio: `${W} / ${H}` }}
+          style={{ width: `min(${W}px, 94vw, calc((100dvh - 10rem) * ${W / H}))`, aspectRatio: `${W} / ${H}` }}
         >
           <canvas ref={canvasRef} className="block size-full" style={{ imageRendering: "auto" }} />
 
@@ -210,7 +246,11 @@ export function ShooterGame() {
           )}
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-1">
+          <Button variant="ghost" size="sm" onClick={toggleMute} aria-pressed={muted}>
+            {muted ? <VolumeX /> : <Volume2 />}
+            {muted ? "소리 켜기" : "소리 끄기"}
+          </Button>
           <Button variant="ghost" size="sm" onClick={togglePause} disabled={status !== "playing" && status !== "paused"}>
             {status === "paused" ? <Play /> : <Pause />}
             {status === "paused" ? "계속" : "일시정지"}
@@ -219,7 +259,7 @@ export function ShooterGame() {
       </div>
 
       {/* 조작법 */}
-      <div className="flex w-full max-w-sm flex-col gap-4 lg:w-72">
+      <div className="flex w-full max-w-sm flex-col gap-4 xl:w-72">
         <Card>
           <CardHeader>
             <CardTitle>조작법</CardTitle>
@@ -229,6 +269,7 @@ export function ShooterGame() {
             <Row label="공중 샷"><Kbd>Z</Kbd> / <Kbd>J</Kbd> / <Kbd>Space</Kbd></Row>
             <Row label="지상 폭탄"><Kbd>X</Kbd> / <Kbd>K</Kbd></Row>
             <Row label="일시정지"><Kbd>P</Kbd> / <Kbd>Esc</Kbd></Row>
+            <Row label="소리 켜기/끄기"><Kbd>M</Kbd></Row>
           </CardContent>
         </Card>
         <Card>
@@ -240,6 +281,9 @@ export function ShooterGame() {
           <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground">
             <p>기체 앞의 조준경이 <span className="font-medium text-red-400">빨갛게 깜빡이면</span> 지상 목표 위에 있다는 뜻입니다. 이때 폭탄을 떨어뜨리세요.</p>
             <p>폭탄은 한 번에 하나만 떨어집니다. 착탄 타이밍을 노리세요.</p>
+            <p>
+              깜빡이는 <span className="font-medium text-sky-400">P 아이템</span>을 먹으면 샷이 2 → 4 → 8 → 16발로 늘어납니다. 격추되면 한 단계 내려갑니다. 레이더와 회전기가 아이템을 잘 떨어뜨립니다.
+            </p>
             <p>약 1분마다 <span className="font-medium text-foreground">요새</span>가 나타나고 스크롤이 멈춥니다. 중앙 코어를 폭격해 파괴하면 다음 AREA로 넘어갑니다.</p>
             <p>{EXTEND_LABEL}점마다 기체가 1대 늘어납니다.</p>
           </CardContent>

@@ -2,14 +2,19 @@
 // 공중 적은 샷(Z), 지상 적은 폭탄(X)으로 공격하는 2종 무기 시스템
 
 import { Terrain, TILE, TileKind, tileHash } from "./terrain";
+import { Sfx } from "./sound";
 
-export const W = 480;
-export const H = 720;
+export const W = 800;
+export const H = 600;
 const COLS = W / TILE;
 const BASE_SCROLL = 52;
 const RETICLE_DIST = 150;
 const EXTEND_EVERY = 20000;
 const BOSS_TIME = 55;
+/** 파워 단계별 샷 개수와 확산 각도 */
+export const SHOT_COUNTS = [2, 4, 8, 16] as const;
+const SHOT_SPREAD = [0, 0.12, 0.32, 0.65];
+export const MAX_POWER = SHOT_COUNTS.length - 1;
 
 export type EngineMode = "attract" | "playing" | "paused" | "over";
 
@@ -17,6 +22,7 @@ export interface HudState {
   score: number;
   lives: number;
   area: number;
+  power: number;
   bossHp: number | null;
 }
 
@@ -32,8 +38,10 @@ interface Player {
   invuln: number;
   respawn: number;
   shotCd: number;
+  power: number;
 }
-interface Shot { x: number; y: number; dead: boolean }
+interface Shot { x: number; y: number; vx: number; vy: number; dead: boolean }
+interface Item { x: number; y: number; baseX: number; t: number; dead: boolean }
 interface Bomb { sx: number; sy: number; tx: number; ty: number; t: number; dur: number }
 type AirKind = "dart" | "spinner" | "hunter";
 interface AirEnemy {
@@ -86,6 +94,8 @@ export class GameEngine {
   private particles: Particle[] = [];
   private craters: Crater[] = [];
   private texts: FloatText[] = [];
+  private items: Item[] = [];
+  readonly sfx = new Sfx();
 
   private score = 0;
   private lives = 3;
@@ -127,6 +137,8 @@ export class GameEngine {
   }
 
   start() {
+    this.sfx.unlock();
+    this.sfx.start();
     this.resetWorld();
     this.mode = "playing";
     this.emitHud(true);
@@ -139,7 +151,8 @@ export class GameEngine {
   }
 
   private resetWorld() {
-    this.player = { x: W / 2, y: H - 110, alive: true, invuln: 2, respawn: 0, shotCd: 0 };
+    this.player = { x: W / 2, y: H - 90, alive: true, invuln: 2, respawn: 0, shotCd: 0, power: 0 };
+    this.items = [];
     this.shots = [];
     this.bomb = null;
     this.air = [];
@@ -211,6 +224,7 @@ export class GameEngine {
     this.updateGround(dt, dy);
     this.updateBullets(dt);
     this.updateParticles(dt);
+    this.updateItems(dt);
     this.updateBoss(dt);
 
     if (this.mode === "over") {
@@ -231,7 +245,7 @@ export class GameEngine {
         }
         p.alive = true;
         p.x = W / 2;
-        p.y = H - 110;
+        p.y = H - 90;
         p.invuln = 2.5;
         this.bullets = [];
       }
@@ -256,12 +270,32 @@ export class GameEngine {
     p.shotCd -= dt;
     if (this.pressed(KEY_SHOT) && p.shotCd <= 0) {
       p.shotCd = 0.1;
-      this.shots.push({ x: p.x - 7, y: p.y - 14, dead: false });
-      this.shots.push({ x: p.x + 7, y: p.y - 14, dead: false });
+      this.fireShots(p);
     }
     if (this.pressed(KEY_BOMB) && !this.bomb) {
       this.bomb = { sx: p.x, sy: p.y - 8, tx: p.x, ty: p.y - RETICLE_DIST, t: 0, dur: 0.5 };
+      this.sfx.bombDrop();
     }
+  }
+
+  /** 파워 단계에 따라 2 → 4 → 8 → 16발을 부채꼴로 발사 */
+  private fireShots(p: Player) {
+    const n = SHOT_COUNTS[p.power];
+    const spread = SHOT_SPREAD[p.power];
+    const speed = 640;
+    const half = (n - 1) / 2;
+    for (let i = 0; i < n; i++) {
+      const t = (i - half) / half; // -1 .. 1
+      const a = t * spread;
+      this.shots.push({
+        x: p.x + t * (n === 2 ? 7 : 10),
+        y: p.y - 14 + Math.abs(t) * 6,
+        vx: Math.sin(a) * speed,
+        vy: -Math.cos(a) * speed,
+        dead: false,
+      });
+    }
+    this.sfx.shot(p.power);
   }
 
   private spawn(dt: number, dy: number) {
@@ -301,7 +335,7 @@ export class GameEngine {
     // 지상 적 (스크롤 거리 기준)
     if (!bossOn) {
       this.groundDist += dy;
-      const every = 95 / d;
+      const every = 70 / d;
       while (this.groundDist >= every) {
         this.groundDist -= every;
         if (Math.random() < 0.75) this.spawnGround();
@@ -372,6 +406,7 @@ export class GameEngine {
       });
     }
     this.addText(W / 2, H / 2 - 40, "WARNING: 요새 접근");
+    this.sfx.warning();
   }
 
   private updateBoss(dt: number) {
@@ -394,8 +429,9 @@ export class GameEngine {
 
   private updateShots(dt: number) {
     for (const s of this.shots) {
-      s.y -= 620 * dt;
-      if (s.y < -20) s.dead = true;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if (s.y < -20 || s.x < -20 || s.x > W + 20) s.dead = true;
       for (const e of this.air) {
         if (e.dead || s.dead) continue;
         if ((e.x - s.x) ** 2 + (e.y - s.y) ** 2 < (e.r + 4) ** 2) {
@@ -405,8 +441,11 @@ export class GameEngine {
             e.dead = true;
             this.addScore(e.score, e.x, e.y);
             this.explode(e.x, e.y, 16, ["#fff3b0", "#ffb347", "#ff6b3d"]);
+            this.sfx.explosion();
+            this.maybeDropItem(e.x, e.y, e.kind === "spinner" ? 0.3 : 0.05);
           } else {
             this.sparks(e.x, e.y);
+            this.sfx.hit();
           }
         }
       }
@@ -430,9 +469,13 @@ export class GameEngine {
           g.hp -= 1;
           g.flash = 0.15;
           if (g.hp <= 0) this.destroyGround(g);
+          else this.sfx.hit();
         }
       }
-      if (!hit) this.craters.push({ x: b.tx, y: b.ty, r: 7 });
+      if (!hit) {
+        this.craters.push({ x: b.tx, y: b.ty, r: 7 });
+        this.sfx.explosion();
+      }
     }
   }
 
@@ -441,7 +484,13 @@ export class GameEngine {
     this.addScore(g.score, g.x, g.y);
     this.craters.push({ x: g.x, y: g.y, r: g.kind === "core" ? 34 : 15 });
     this.explode(g.x, g.y, g.kind === "core" ? 70 : 22, ["#fff3b0", "#ff9f43", "#d64545", "#555"]);
+    if (g.kind === "core") this.sfx.bigExplosion();
+    else this.sfx.explosion();
+    if (g.kind === "radar") this.maybeDropItem(g.x, g.y, 0.6);
+    else if (g.kind === "bossTurret") this.maybeDropItem(g.x, g.y, 0.4);
+    else this.maybeDropItem(g.x, g.y, 0.06);
     if (g.kind === "core") {
+      this.dropItem(g.x, g.y);
       for (const o of this.ground) {
         if (!o.dead && o.kind === "bossTurret") {
           o.dead = true;
@@ -573,6 +622,37 @@ export class GameEngine {
     this.texts = this.texts.filter((t) => t.life > 0);
   }
 
+  private maybeDropItem(x: number, y: number, chance: number) {
+    if (this.mode === "playing" && Math.random() < chance) this.dropItem(x, y);
+  }
+
+  private dropItem(x: number, y: number) {
+    this.items.push({ x, y, baseX: x, t: 0, dead: false });
+  }
+
+  private updateItems(dt: number) {
+    const p = this.player;
+    for (const it of this.items) {
+      it.t += dt;
+      it.y += 65 * dt;
+      it.x = it.baseX + Math.sin(it.t * 2.2) * 18;
+      if (it.y > H + 20) it.dead = true;
+      if (!it.dead && p.alive && this.mode === "playing" && (it.x - p.x) ** 2 + (it.y - p.y) ** 2 < 24 ** 2) {
+        it.dead = true;
+        if (p.power < MAX_POWER) {
+          p.power += 1;
+          this.addText(p.x, p.y - 30, `POWER UP! ×${SHOT_COUNTS[p.power]}`);
+        } else {
+          this.score += 1000;
+          this.addText(p.x, p.y - 30, "MAX 1000");
+        }
+        this.sfx.powerUp();
+        this.explode(it.x, it.y, 10, ["#7cf9ff", "#ffffff", "#5ab0ff"], 0.5);
+      }
+    }
+    this.items = this.items.filter((i) => !i.dead);
+  }
+
   private aimShot(x: number, y: number, speed: number, offset = 0) {
     const p = this.player;
     const a = Math.atan2(p.y - y, p.x - x) + offset;
@@ -584,6 +664,9 @@ export class GameEngine {
     if (!p.alive) return;
     p.alive = false;
     p.respawn = 1.6;
+    // 격추되면 파워 한 단계 하락
+    p.power = Math.max(0, p.power - 1);
+    this.sfx.playerDown();
     this.lives -= 1;
     this.bomb = null;
     this.explode(p.x, p.y, 50, ["#ffffff", "#9fd8ff", "#ffb347", "#ff5e3a"]);
@@ -597,6 +680,7 @@ export class GameEngine {
       this.nextExtend += EXTEND_EVERY;
       this.lives += 1;
       this.addText(this.player.x, this.player.y - 30, "1UP!");
+      this.sfx.extend();
     }
   }
 
@@ -622,9 +706,10 @@ export class GameEngine {
       score: this.score,
       lives: Math.max(0, this.lives),
       area: this.area,
+      power: this.player.power,
       bossHp: this.boss && !this.boss.dead ? this.boss.hp / this.boss.maxHp : null,
     };
-    const key = `${hud.score}|${hud.lives}|${hud.area}|${hud.bossHp}`;
+    const key = `${hud.score}|${hud.lives}|${hud.area}|${hud.power}|${hud.bossHp}`;
     if (force || key !== this.lastHud) {
       this.lastHud = key;
       this.cb.onHud(hud);
@@ -673,11 +758,21 @@ export class GameEngine {
     for (const e of this.air) this.drawAir(e, false);
 
     // 샷
-    ctx.fillStyle = "#e9fbff";
+    ctx.strokeStyle = "#e9fbff";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
     ctx.shadowColor = "#6fd3ff";
     ctx.shadowBlur = 8;
-    for (const s of this.shots) ctx.fillRect(s.x - 1.5, s.y - 8, 3, 14);
+    ctx.beginPath();
+    for (const s of this.shots) {
+      const k = 14 / 640;
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * k, s.y - s.vy * k);
+    }
+    ctx.stroke();
     ctx.shadowBlur = 0;
+
+    for (const it of this.items) this.drawItem(it);
 
     if (this.mode !== "attract") {
       const p = this.player;
@@ -792,6 +887,30 @@ export class GameEngine {
         }
       }
     }
+  }
+
+  private drawItem(it: Item) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    const pulse = 0.5 + 0.5 * Math.sin(it.t * 8);
+    ctx.shadowColor = "#5ee7ff";
+    ctx.shadowBlur = 10 + pulse * 10;
+    ctx.fillStyle = pulse > 0.5 ? "#1e90ff" : "#ff4d6d";
+    ctx.beginPath();
+    ctx.roundRect(-13, -10, 26, 20, 7);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 14px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("P", 0, 1);
+    ctx.textBaseline = "alphabetic";
+    ctx.restore();
   }
 
   private drawReticle(x: number, y: number) {
